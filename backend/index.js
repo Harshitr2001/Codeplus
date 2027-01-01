@@ -1,60 +1,32 @@
-const express = require('express');
-const cors = require("cors");
-const app = express();
-const ErrorMiddleware = require("./errorHandlers/Error");
-const nodeCron = require("node-cron");
-const Stats = require("./models/Stats");
-const cookieParser = require("cookie-parser");
-const cloudinary = require("cloudinary");
+import cron from 'node-cron';
+import { createApp } from './src/app.js';
+import { config } from './src/config.js';
+import { connectDatabase, disconnectDatabase } from './src/database.js';
+import { recordSnapshot } from './src/services/stats.js';
 
+await connectDatabase();
+await recordSnapshot();
 
-require("dotenv").config();
-
-app.use(cors());
-app.use(cookieParser());
-app.use(express.json());
-app.use(
-  express.urlencoded({
-    extended: true,
-  })
+const snapshotJob = cron.schedule('0 * * * *', () =>
+  recordSnapshot().catch(error => console.error('Stats snapshot failed', error))
 );
 
-cloudinary.config({
-    cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
-    api_key: process.env.CLOUDINARY_API_KEY,
-    api_secret: process.env.CLOUDINARY_API_SECRET
+const server = createApp().listen(config.port, error => {
+  if (error) throw error;
+  console.log(`Codeplus API listening on port ${config.port} (${config.env})`);
+  console.log(
+    `Payments: ${config.payments.mode}, uploads: ${config.storage.mode}, email: ${config.mail.mode}`
+  );
 });
 
+const shutdown = async () => {
+  snapshotJob.stop();
+  await new Promise(resolve => {
+    server.close(resolve);
+    server.closeIdleConnections();
+  });
+  await disconnectDatabase();
+};
 
-
-require("./db/db")();
-
-nodeCron.schedule("0 0 0 1 * *", async () => {
-  try {
-    await Stats.create({});
-  } catch (error) {
-    console.log(error);
-  }
-});
-
-
-const courseRoutes = require("./routers/courseRouter");
-const userRoutes = require("./routers/userRouter");
-const paymentRoutes = require("./routers/paymentRouter");
-const superAdminRoutes = require("./routers/superAdminRouter");
-const statsRoutes = require("./routers/statsRouter");
-
-app.use("/api", courseRoutes);
-app.use("/api", userRoutes);
-app.use("/api", paymentRoutes);
-app.use("/api", statsRoutes);
-app.use("/api",superAdminRoutes);
-
-
-app.use(ErrorMiddleware);
-
-const PORT = process.env.PORT || 5000;
-
-app.listen(PORT, () => {
-    console.log('Server is Running');
-});
+process.once('SIGINT', shutdown);
+process.once('SIGTERM', shutdown);
